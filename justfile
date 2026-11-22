@@ -93,7 +93,7 @@ fmt:
     {{ _nix }} cargo fmt --check
 
 # Check debug formatting, compilation, tests, and lints
-validate: fmt check test clippy
+validate: fmt check build test clippy
     @echo "✓ All validations passed"
 
 # Check release formatting, compilation, tests, and lints
