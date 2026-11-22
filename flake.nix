@@ -52,7 +52,7 @@
       # mintnix cross-compiles the hook cdylib for the Windows game running
       # under Proton. Stable cargo cannot use artifact dependencies, so the
       # hook is built separately and its path is passed to the main build
-      mingwPkgs = pkgs.pkgsCross.mingwW64;
+      mingwPkgs = pkgs.pkgsCross.mingw-msvcrt-x86_64;
       mingwCompiler = mingwPkgs.buildPackages.gcc;
       mingwTool = name: "${mingwCompiler}/bin/${mingwCompiler.targetPrefix}${name}";
 
