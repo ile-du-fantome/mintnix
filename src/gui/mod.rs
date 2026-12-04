@@ -922,8 +922,13 @@ impl App {
                 }
             }
             if let Some(remove) = ctx.btn_remove {
-                profile.mods.remove(remove);
-                ctx.needs_save = true;
+                if self.state.config.confirm_deletion {
+                    self.pending_delete = Some(remove);
+                } else {
+                    profile.mods.remove(remove);
+                    ctx.needs_save = true;
+                    self.pending_delete = None;
+                }
             }
             if let Some(index) = self.pending_delete {
                 if self.state.config.confirm_deletion {
@@ -956,8 +961,6 @@ impl App {
                             });
                         });
                 } else {
-                    profile.mods.remove(index);
-                    ctx.needs_save = true;
                     self.pending_delete = None;
                 }
             }
@@ -970,10 +973,6 @@ impl App {
                 ui.label("no such profile");
             }
         });
-
-        if let Some(index) = ctx.btn_remove {
-            self.pending_delete = Some(index);
-        }
 
         if let Some(add_deps) = ctx.add_deps {
             message::ResolveMods::send(self, ui.ctx(), add_deps, true);
