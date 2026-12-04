@@ -30,8 +30,17 @@ use unreal_asset::{
         ExSelf, ExSoftObjectConst, ExStringConst, ExVectorConst, FieldPath, KismetPropertyPointer,
     },
     kismet::{ExFalse, KismetExpression},
+    properties::{
+        Property,
+        int_property::BoolProperty,
+        object_property::{SoftObjectPath, SoftObjectProperty, TopLevelAssetPath},
+        str_property::StrProperty,
+        struct_property::StructProperty,
+    },
     types::PackageIndex,
+    types::fname::FName,
     types::vector::Vector,
+    unversioned::ancestry::Ancestry,
 };
 
 /// Why does the uninstall function require a list of Modio mod IDs?
@@ -477,9 +486,31 @@ pub fn integrate<P: AsRef<Path>>(
     let mut int_files = HashMap::new();
     collect_dir_files(&INTEGRATION_DIR, &mut int_files);
 
+    // The bundled legacy MI_SpawnMods asset contains a static mod list. Replace its config and
+    // init-actor arrays with the actual enabled mods for this profile.
+    let spawn_mods_path = "FSD/Content/_AssemblyStorm/ModIntegration/MI_SpawnMods";
+    let spawn_mods_uasset = int_files
+        .remove(&format!("{spawn_mods_path}.uasset"))
+        .expect("bundled MI_SpawnMods.uasset is missing");
+    let spawn_mods_uexp = int_files
+        .remove(&format!("{spawn_mods_path}.uexp"))
+        .expect("bundled MI_SpawnMods.uexp is missing");
+
     for (path, data) in &int_files {
         bundle.write_file(data, path)?;
     }
+
+    let mut spawn_mods_asset =
+        AssetBuilder::new(Cursor::new(spawn_mods_uasset), EngineVersion::VER_UE4_27)
+            .bulk(Cursor::new(spawn_mods_uexp))
+            .build()?;
+    inject_init_actors(
+        &mut spawn_mods_asset,
+        init_spacerig_assets,
+        init_cave_assets,
+        &mods,
+    );
+    bundle.write_asset(spawn_mods_asset, spawn_mods_path)?;
 
     bundle.write_meta(config, &mods)?;
 
@@ -714,6 +745,170 @@ fn get_import<R: Read + Seek>(asset: &mut Asset<R>, import: ImportChain) -> Pack
         });
     }
     pi
+}
+
+fn find_export_named<'a, R: Read + Seek>(
+    asset: &'a mut Asset<R>,
+    name: &'a str,
+) -> Option<&'a mut unreal_asset::exports::normal_export::NormalExport> {
+    for export in &mut asset.asset_data.exports {
+        if let unreal_asset::exports::Export::NormalExport(export) = export
+            && export.base_export.object_name.get_content(|n| n == name)
+        {
+            return Some(export);
+        }
+    }
+    None
+}
+
+fn find_array_property_named<'a>(
+    export: &'a mut unreal_asset::exports::normal_export::NormalExport,
+    name: &'a str,
+) -> Option<(
+    usize,
+    &'a mut unreal_asset::properties::array_property::ArrayProperty,
+)> {
+    for (i, prop) in export.properties.iter_mut().enumerate() {
+        if let Property::ArrayProperty(prop) = prop
+            && prop.name.get_content(|n| n == name)
+        {
+            return Some((i, prop));
+        }
+    }
+    None
+}
+
+fn find_struct_property_named<'a>(
+    export: &'a mut unreal_asset::exports::normal_export::NormalExport,
+    name: &'a str,
+) -> Option<(
+    usize,
+    &'a mut unreal_asset::properties::struct_property::StructProperty,
+)> {
+    for (i, prop) in export.properties.iter_mut().enumerate() {
+        if let Property::StructProperty(prop) = prop
+            && prop.name.get_content(|n| n == name)
+        {
+            return Some((i, prop));
+        }
+    }
+    None
+}
+
+fn inject_init_actors<R: Read + Seek>(
+    asset: &mut Asset<R>,
+    init_spacerig: HashSet<String>,
+    init_cave: HashSet<String>,
+    mods: &[(ModInfo, PathBuf)],
+) {
+    let init_spacerig_fnames = init_spacerig
+        .into_iter()
+        .map(|p| asset.add_fname(&p))
+        .collect::<Vec<_>>();
+    let init_cave_fnames = init_cave
+        .into_iter()
+        .map(|p| asset.add_fname(&p))
+        .collect::<Vec<_>>();
+
+    let ancestry = Ancestry::new(FName::new_dummy("".to_owned(), 0));
+
+    let structs = mods
+        .iter()
+        .map(|(mod_info, _path)| {
+            StructProperty {
+                name: asset.add_fname("LoadedMods"),
+                ancestry: ancestry.clone(),
+                struct_type: Some(asset.add_fname("MI_Mod")),
+                struct_guid: Some(
+                    [
+                        59, 201, 35, 171, 89, 71, 206, 180, 185, 207, 203, 190, 80, 216, 194, 203,
+                    ]
+                    .into(),
+                ),
+                property_guid: None,
+                duplication_index: 0,
+                serialize_none: true,
+                value: [
+                    StrProperty {
+                        name: asset.add_fname("Name_2_34C619CC6D494CA58075DEC3D6BA8888"),
+                        ancestry: ancestry.clone(),
+                        property_guid: None,
+                        duplication_index: 0,
+                        value: Some(mod_info.name.to_string()),
+                    }
+                    .into(),
+                    StrProperty {
+                        name: asset.add_fname("Resolution_13_9947C5279BF5459380939CBA188C9805"),
+                        ancestry: ancestry.clone(),
+                        property_guid: None,
+                        duplication_index: 0,
+                        value: Some(mod_info.resolution.get_resolvable_url_or_name().to_string()),
+                    }
+                    .into(),
+                    BoolProperty {
+                        name: asset.add_fname("Required_9_B258E5345EEE4548A6292DEF342D3FBB"),
+                        ancestry: ancestry.clone(),
+                        property_guid: None,
+                        duplication_index: 0,
+                        value: mod_info.suggested_require,
+                    }
+                    .into(),
+                ]
+                .to_vec(),
+            }
+            .into()
+        })
+        .collect::<Vec<Property>>();
+
+    if let Some(e) = find_export_named(asset, "Default__MI_SpawnMods_C") {
+        if let Some((_, p)) = find_array_property_named(e, "SpaceRigMods") {
+            p.value.clear();
+            for path in init_spacerig_fnames {
+                p.value.push(
+                    SoftObjectProperty {
+                        name: FName::new_dummy("0".to_owned(), -2147483648),
+                        ancestry: ancestry.clone(),
+                        property_guid: None,
+                        duplication_index: 0,
+                        value: SoftObjectPath {
+                            asset_path: TopLevelAssetPath::new(None, path),
+                            sub_path_string: None,
+                        },
+                    }
+                    .into(),
+                );
+            }
+        }
+        if let Some((_, p)) = find_array_property_named(e, "CaveMods") {
+            p.value.clear();
+            for path in init_cave_fnames {
+                p.value.push(
+                    SoftObjectProperty {
+                        name: FName::new_dummy("0".to_owned(), -2147483648),
+                        ancestry: ancestry.clone(),
+                        property_guid: None,
+                        duplication_index: 0,
+                        value: SoftObjectPath {
+                            asset_path: TopLevelAssetPath::new(None, path),
+                            sub_path_string: None,
+                        },
+                    }
+                    .into(),
+                );
+            }
+        }
+
+        if let Some((_, p)) = find_struct_property_named(e, "Config") {
+            if let Some(Property::StrProperty(version)) = p.value.get_mut(0) {
+                version.value = Some(env!("CARGO_PKG_VERSION").into());
+            }
+            if structs.is_empty() {
+                p.value.remove(1);
+            } else if let Property::ArrayProperty(loaded_mods) = &mut p.value[1] {
+                loaded_mods.value = structs;
+            }
+        }
+    }
 }
 
 /// "it's only 3 instructions"
